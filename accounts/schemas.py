@@ -1,11 +1,26 @@
-from pydantic import BaseModel, ConfigDict, model_serializer
-from typing import Annotated
+from pydantic import BaseModel, ConfigDict
+
 
 class UserCreate(BaseModel):
-    name:str
-    age:int
+    username: str
+    email: str
+    password: str
+
 
 class UserRead(BaseModel):
-    id:int
-    name:str
-    age:int
+    id: int
+    username: str
+    email: str
+    is_active: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class LoginSchema(BaseModel):
+    username: str
+    password: str
+
+
+class TokenSchema(BaseModel):
+    access_token: str
+    token_type: str

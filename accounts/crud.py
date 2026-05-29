@@ -1,7 +1,9 @@
 from sqlalchemy.orm import Session
 from sqlalchemy import select
+from fastapi import HTTPException
 from .models import User
-from .schemas import UserCreate, UserRead
+from .schemas import UserCreate
+from .auth import hash_password, verify_password, create_access_token
 from orders.models import Cart, Order, OrderItem
 from category.models import Product
 
@@ -14,23 +16,38 @@ def get_user(db: Session, user_id: int):
     return db.query(User).filter(User.id == user_id).first()
 
 
+def get_user_or_404(user_id: int, db: Session):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    return user
+
+
 def create_user(db: Session, user: UserCreate):
-    new_user = User(name=user.name, age=user.age)
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(status_code=400, detail="Username уже занят")
+
+    if db.query(User).filter(User.email == user.email).first():
+        raise HTTPException(status_code=400, detail="Email уже занят")
+
+    new_user = User(
+        username=user.username,
+        email=user.email,
+        password_hash=hash_password(user.password)
+    )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
     return new_user
 
 
-def update_user(db: Session, user: UserCreate, user_id: int):
-    user_db = get_user(db, user_id)
-    if user_db is None:
-        return None
-    user_db.name = user.name
-    user_db.age = user.age
-    db.commit()
-    db.refresh(user_db)
-    return user_db
+def login_user(db: Session, username: str, password: str):
+    user = db.query(User).filter(User.username == username).first()
+    if not user or not verify_password(password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Неверный username или пароль")
+
+    token = create_access_token(data={"user_id": user.id})
+    return {"access_token": token, "token_type": "bearer"}
 
 
 def delete_user(db: Session, user_id: int):
@@ -41,8 +58,6 @@ def delete_user(db: Session, user_id: int):
     db.commit()
     return user_db
 
-
-# ==================== ИСТОРИЯ ПОКУПОК ====================
 
 def get_purchase_history(user_id: int, db: Session):
     orders = db.execute(
@@ -82,35 +97,26 @@ def get_purchase_history(user_id: int, db: Session):
     return result
 
 
-# ==================== СТАТИСТИКА ====================
-
 def get_user_stats(user_id: int, db: Session):
     orders = db.execute(
         select(Order)
         .where(Order.user_id == user_id, Order.status != "cancelled")
     ).scalars().all()
 
-    total_spent = sum(order.total_price for order in orders)
-    orders_count = len(orders)
-
     order_ids = [order.id for order in orders]
+
     items = db.execute(
         select(OrderItem).where(OrderItem.order_id.in_(order_ids))
     ).scalars().all() if order_ids else []
 
-    unique_products = len(set(item.product_id for item in items))
-    total_items = sum(item.quantity for item in items)
-
     return {
         "user_id": user_id,
-        "orders_count": orders_count,
-        "total_spent": total_spent,
-        "unique_products_bought": unique_products,
-        "total_items_bought": total_items
+        "orders_count": len(orders),
+        "total_spent": sum(order.total_price for order in orders),
+        "unique_products_bought": len(set(item.product_id for item in items)),
+        "total_items_bought": sum(item.quantity for item in items)
     }
 
-
-# ==================== СУММА ВСЕХ ПОКУПОК ====================
 
 def get_total_spent(user_id: int, db: Session):
     orders = db.execute(
@@ -118,11 +124,8 @@ def get_total_spent(user_id: int, db: Session):
         .where(Order.user_id == user_id, Order.status != "cancelled")
     ).scalars().all()
 
-    total = sum(order.total_price for order in orders)
-    return {"user_id": user_id, "total_spent": total}
+    return {"user_id": user_id, "total_spent": sum(o.total_price for o in orders)}
 
-
-# ==================== ТЕКУЩАЯ КОРЗИНА ====================
 
 def get_user_cart(user_id: int, db: Session):
     items = db.execute(
@@ -134,7 +137,6 @@ def get_user_cart(user_id: int, db: Session):
 
     result = []
     total = 0.0
-
     for item in items:
         product = db.get(Product, item.product_id)
         subtotal = product.price * item.quantity
